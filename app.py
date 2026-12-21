@@ -54,13 +54,28 @@ try:                                             # the Property exposure dashboa
 except Exception as _xui_err:                    # pragma: no cover
     xui, XUI_IMPORT_ERROR = None, f"{type(_xui_err).__name__}: {_xui_err}"
 
+try:                                             # SQL extract page: pyodbc and the Microsoft ODBC driver are only needed when you connect
+    import edw_sql_v3_4_0 as sqlx
+    SQLX_IMPORT_ERROR = ""
+except Exception as _sqlx_err:                   # pragma: no cover
+    sqlx, SQLX_IMPORT_ERROR = None, f"{type(_sqlx_err).__name__}: {_sqlx_err}"
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Version control - keep APP_VERSION and CHANGELOG up to date with every change (newest first).
 # The Instructions page, the review workbook, the export history and CHANGELOG.md are all fed from here.
 # ----------------------------------------------------------------------------------------------------------------------
-APP_VERSION = "3.3.0"
-APP_DATE = "2026-12-18"
+APP_VERSION = "3.4.0"
+APP_DATE = "2026-12-21"
 CHANGELOG = [
+    ("3.4.0", "2026-12-21", [
+        "New page: SQL extract. Run a read-only SELECT on the EDW server (ANAPDLEDW, Analytics.prp.vPropertyProfile) and download the result as a CSV. Step 1 tests the connection one step at a time (ODBC driver, server name, port, login, "
+        "permission on the view) and says what to ask for when a step fails. Step 2 is the query box with built-in examples (your in-force property profile query, first 1,000 rows or every in-force location) and queries you save yourself. "
+        "Step 3 shows the rows, the size and the time, and downloads the CSV. Preview reads just 20 rows.",
+        "Safe by design: only one SELECT (or WITH ... SELECT) is accepted - INSERT, UPDATE, DELETE, EXEC, INTO, DROP and the like are blocked before anything is sent. That is a guard against mistakes; the login's own read-only permission is the real protection.",
+        "Built for the problems met on this server: the query time limit is set on the connection before the cursor exists (it never applied before), read-only routing is off by default (it timed out), a heavy read is streamed to the file in chunks and stopped at a row limit, "
+        "and a mid-read 'connection forcibly closed' (10054) says how many rows had been read. Passwords with ; or } are sent correctly. A Windows login is the account the app runs as - on Posit Connect use a SQL login.",
+        "New file next to app.py: edw_sql_v3_4_0.py. The app still starts without it (and without pyodbc); the SQL page says what is missing.",
+    ]),
     ("3.3.0", "2026-12-18", [
         "New page: Exposure - the Property exposure dashboard is now part of this app (one app, one deployment). Overview, Map (Uber H3 hexagons), Hazards, Accumulation, "
         "Compare (month on month), Data quality, UW actions, Explore and Definitions, for the full EDW extract or the condensed CPP rollup.",
@@ -5375,13 +5390,13 @@ def header():
 
 def nav():
     ss = st.session_state
-    cols = st.columns([3, 3, 3, 3, 2.6, 2.3, 2.1, 2.6, 2])
+    cols = st.columns([2.7, 2.7, 2.7, 2.7, 2.7, 2.3, 1.5, 1.9, 2.6, 1.9])
     have = ss.raw is not None
     for i, p in enumerate(PAGES):
         with cols[i]:
             st.button(f"{i + 1}  {PAGE_LABELS[p]}", key=f"nav_{p}", type="primary" if ss.page == p else "secondary", disabled=(i > 0 and not have),
                       on_click=goto, args=(p,), **STRETCH)
-    for j, p in enumerate(("EDW", "Exposure", "Rules", "Instructions", "Library")):
+    for j, p in enumerate(("EDW", "Exposure", "SQL", "Rules", "Instructions", "Library")):
         with cols[4 + j]:
             st.button("AmTrust EDW" if p == "EDW" else p, key=f"nav_{p}", type="primary" if ss.page == p else "secondary", on_click=goto, args=(p,), **STRETCH)
     st.write("")
@@ -7249,7 +7264,7 @@ def page_rules():
 def page_instructions():
     ss = st.session_state
     st.markdown("##### Instructions")
-    tabs = st.tabs(["Quick start", "The pages", "How rules work", "Fixing issues", "Every check", "Every assumption", "FAQ", "Version history", "AmTrust EDW"])
+    tabs = st.tabs(["Quick start", "The pages", "How rules work", "Fixing issues", "Every check", "Every assumption", "FAQ", "Version history", "AmTrust EDW", "SQL extract"])
     with tabs[0]:
         st.markdown("""
 **RMS Cleansing turns a raw SOV (statement of values) into the two files RMS needs - a location file (LOC) and an account file (ACC) - and records exactly how, so the same files can be made again.**
@@ -7422,6 +7437,20 @@ Your SOV, corrections and accepted warnings are only in this browser session; th
 **Premium.** Each peril line of a policy carries the whole policy premium, as in the script. Added up across the ACC it is several times the EDW premium (about 3.5 times on the July 2026 rollup); Reconcile shows both figures.
 **The map is blank.** The map tiles come from a public tile service. If your network blocks it, choose *None* as the basemap - the hexagons, heat and points still draw.
 **Lookups on the network drive.** Posit Connect cannot see the drive. After you add occupancy codes in the app, download the merged `loc_file_lookups.xlsx` on the Lookups step and put it back on the drive so Excel stays the master.
+""")
+
+    with tabs[9]:
+        st.markdown("""
+**SQL extract** runs a read-only query on the EDW server and gives you the result as a CSV - for example the in-force property profile (`Analytics.prp.vPropertyProfile`) for one report date, a state or a profit centre.
+1. **Connection.** The defaults are `ANAPDLEDW`, port 1433, database `Analytics`. Press *Test the connection*: it checks the ODBC driver, the server name, the port, the login and your SELECT permission on the view, and stops at the first step that fails with what to ask for. Do this once per session.
+2. **Query.** Choose a built-in query (the first has TOP (1000) - a light test) or paste your own. Only one SELECT (or WITH ... SELECT) is accepted. *Preview 20 rows* reads just 20. Save a query you will use again.
+3. **Run and prepare the CSV**, then **Download**. Set the row limit and the time limit first for a big read. Dates are written yyyy-mm-dd unless you choose UK or US order.
+**Windows login or SQL login?** A Windows login is the account the app runs as. On your own PC that is you. On Posit Connect it is the account Connect runs as - probably not you - so use a SQL login or a service account there (or set EDW_SQL_USER and EDW_SQL_PASSWORD on the content).
+**What is needed on the machine that runs the app.** `pyodbc` (in requirements.txt) and the **Microsoft ODBC Driver 17 or 18 for SQL Server**. On Windows the driver is an MSI; on the Posit Connect server an administrator installs `msodbcsql18` and `unixodbc` - they are operating-system packages, so requirements.txt cannot install them.
+**It timed out at the login.** Leave *Read-only routing* off (it timed out from the test PC), raise the login time limit, or try MultiSubnetFailover. **It stopped at the time limit.** Add a filter such as `AND ReportDate = '2026-12-14'`, select fewer columns, or raise the time limit. A very heavy read on the primary server is best agreed with the DBAs.
+**The file has fewer rows than I expected.** Look for TOP in the query, and for the *Stopped at the row limit* message.
+**Is it safe?** The page only sends a single SELECT, and blocks INSERT, UPDATE, DELETE, MERGE, DROP, ALTER, CREATE, TRUNCATE, EXEC, INTO and the like. That is a guard against mistakes. The real protection is that the login can only read - ask for a read-only login rather than relying on the guard.
+**A password is never saved.** It lives only in the browser session. Saved queries hold only the SQL.
 """)
 
 
@@ -8686,6 +8715,186 @@ def page_edw():
     {steps[0]: _edw_tab_load, steps[1]: _edw_tab_dashboard, steps[2]: _edw_tab_lookups, steps[3]: _edw_tab_review, steps[4]: _edw_tab_recon, steps[5]: _edw_tab_export}[step]()
 
 
+# ---- SQL extract: run a read-only query on the EDW server and download the result as a CSV --------------------------------------------
+#   Engine: edw_sql_v3_4_0.py (no Streamlit in it). This page: 1 Connection (with a step-by-step test) -> 2 Query -> 3 Result and download.
+def _sql_init():
+    ss = st.session_state
+    d = sqlx.default_settings()
+    for k, v in (("sql_server", d["server"]), ("sql_port", d["port"]), ("sql_database", d["database"]), ("sql_auth", d["auth"]), ("sql_user", d["user"]), ("sql_password", d["password"]),
+                 ("sql_driver", ""), ("sql_encrypt", d["encrypt"]), ("sql_trust", d["trust_cert"]), ("sql_ro", d["readonly_intent"]), ("sql_msf", d["multisubnet"]),
+                 ("sql_login_to", d["login_timeout"]), ("sql_query_to", d["query_timeout"]), ("sql_maxrows", 250000), ("sql_datefmt", "%Y-%m-%d"), ("sql_bom", False),
+                 ("sql_view", sqlx.VIEW_DEFAULT), ("sql_text", list(sqlx.EXAMPLES.values())[0]), ("sql_result", None), ("sql_diag", None), ("sql_err", None), ("sql_savename", ""), ("sql_fname", "")):
+        ss.setdefault(k, v)
+
+
+def _sql_settings() -> dict:
+    ss = st.session_state
+    return {"server": str(ss.sql_server).strip(), "port": int(ss.sql_port), "database": str(ss.sql_database).strip(), "auth": ss.sql_auth, "user": str(ss.sql_user).strip(), "password": ss.sql_password,
+            "driver": ss.sql_driver, "encrypt": bool(ss.sql_encrypt), "trust_cert": bool(ss.sql_trust), "readonly_intent": bool(ss.sql_ro), "multisubnet": bool(ss.sql_msf),
+            "login_timeout": int(ss.sql_login_to), "query_timeout": int(ss.sql_query_to)}
+
+
+def _sql_load(qs: dict):
+    ss = st.session_state
+    pick = ss.get("sql_pick")
+    if pick in qs:
+        ss["sql_text"] = qs[pick]
+        ss["sql_result"], ss["sql_err"] = None, None
+
+
+def _sql_delete(pick: str):
+    """Button callback (it runs before the selectbox is drawn, so the choice can be cleared)."""
+    ss = st.session_state
+    if pick.endswith("  (saved)"):
+        sqlx.delete_query(ss.lib.dir, pick[:-len("  (saved)")])
+        ss["sql_pick"] = None
+        flash("Deleted.")
+
+
+def _sql_unique(names: list) -> list:
+    seen, out = {}, []
+    for n in names:
+        n = str(n) or "(no name)"
+        seen[n] = seen.get(n, 0) + 1
+        out.append(n if seen[n] == 1 else f"{n}_{seen[n]}")
+    return out
+
+
+def _sql_connection_panel(drivers: list):
+    ss = st.session_state
+    diag = ss.get("sql_diag")
+    tested = bool(diag) and all(d["ok"] for d in diag)
+    with st.expander("1  Connection" + ("  ·  tested OK" if tested else ""), expanded=not tested):
+        c1, c2, c3 = st.columns([3, 1, 2])
+        c1.text_input("Server", key="sql_server")
+        c2.number_input("Port", min_value=1, max_value=65535, step=1, key="sql_port")
+        c3.text_input("Database", key="sql_database")
+        st.radio("Log in with", ["windows", "sql"], key="sql_auth", horizontal=True,
+                 format_func=lambda x: {"windows": "Windows login (the account this app runs as)", "sql": "A SQL login (user and password)"}[x])
+        if ss.sql_auth == "sql":
+            u1, u2 = st.columns(2)
+            u1.text_input("User", key="sql_user")
+            u2.text_input("Password", key="sql_password", type="password", help="Never saved: it lives only in this browser session. Or set EDW_SQL_USER and EDW_SQL_PASSWORD as environment variables.")
+        else:
+            st.markdown('<p class="note">A Windows login is <b>the account the app runs as</b>. On your own PC that is you. On Posit Connect it is the account Connect runs as, which is probably not you and may have no access - '
+                        'use a SQL login or a service account there.</p>', unsafe_allow_html=True)
+        with st.expander("Advanced"):
+            a1, a2 = st.columns(2)
+            a1.selectbox("ODBC driver", [""] + drivers, key="sql_driver", format_func=lambda d: d or "The newest one found")
+            a2.number_input("Login time limit (seconds)", min_value=5, max_value=600, step=5, key="sql_login_to")
+            b1, b2, b3 = st.columns(3)
+            b1.checkbox("Encrypt the connection", key="sql_encrypt")
+            b2.checkbox("Trust the server certificate", key="sql_trust", help="Needed when this machine does not trust the server's TLS certificate.")
+            b3.checkbox("MultiSubnetFailover", key="sql_msf")
+            st.checkbox("Read-only routing (ApplicationIntent=ReadOnly)", key="sql_ro",
+                        help="Asks an availability group listener for a readable secondary. It timed out from the test PC on ANAPDLEDW, so it is off - you are then connected to the primary, which is fine for reading.")
+        v1, v2 = st.columns([3, 1.4], vertical_alignment="bottom")
+        v1.text_input("Check SELECT permission on this view (optional)", key="sql_view")
+        if v2.button("Test the connection", type="primary", key="sql_test", **STRETCH):
+            with st.spinner("Testing the connection, step by step..."):
+                ss.sql_diag = sqlx.diagnose(_sql_settings(), str(ss.sql_view).strip())
+            st.rerun()
+        for d in diag or []:
+            st.markdown(f"{'✅' if d['ok'] else '❌'} **{d['step']}** - {d['detail']}" + (f"  \n&nbsp;&nbsp;&nbsp;&nbsp;↳ {d['hint']}" if d["hint"] and not d["ok"] else ""))
+        if diag and not tested:
+            st.markdown('<p class="note">The test stops at the first step that fails. Send that line to whoever manages the server.</p>', unsafe_allow_html=True)
+
+
+def page_sql():
+    import html as _html
+    ss = st.session_state
+    st.markdown("##### SQL extract")
+    if sqlx is None:
+        st.error(f"The SQL module could not be loaded ({SQLX_IMPORT_ERROR}). Put edw_sql_v3_4_0.py next to app.py and redeploy.")
+        return
+    show_flash()
+    st.markdown('<style>textarea[aria-label="SQL"] { font-family: Consolas, "Cascadia Mono", "Courier New", monospace !important; font-size: .84rem !important; line-height: 1.35 !important; }</style>', unsafe_allow_html=True)
+    st.markdown('<p class="note">Run a <b>read-only</b> query on the EDW server and download the result as a CSV. Only <b>SELECT</b> can be run (no INSERT, UPDATE, DELETE, EXEC, INTO ...), one statement at a time. '
+                'That check is a guard against mistakes - the real protection is that your login can only read.</p>', unsafe_allow_html=True)
+    ok, msg, drivers = sqlx.odbc_status()
+    if not ok:
+        banner(msg, "bad")
+        return
+    _sql_init()
+    _sql_connection_panel(drivers)
+
+    # ---- 2 query ----------------------------------------------------------------------------------------------------------------
+    st.markdown("**2  Query**")
+    saved = sqlx.load_saved(ss.lib.dir)
+    qs = {**sqlx.EXAMPLES, **{f"{n}  (saved)": v["sql"] for n, v in saved.items()}}
+    p1, p2 = st.columns([5, 1.2], vertical_alignment="bottom")
+    p1.selectbox("Load a query", list(qs), index=None, key="sql_pick", placeholder="Choose a built-in or a saved query")
+    p2.button("Load it", key="sql_loadbtn", on_click=_sql_load, args=(qs,), disabled=ss.get("sql_pick") is None, **STRETCH)
+    st.text_area("SQL", key="sql_text", height=330, help="Press Ctrl+Enter (or click outside the box) after typing so the page sees the change.")
+    sql = ss.sql_text
+    q_ok, q_msg = sqlx.check_sql(sql)
+    top = sqlx.top_in(sql) if q_ok else None
+    if not q_ok:
+        banner(_html.escape(q_msg), "warn")
+    elif top:
+        banner(f"The query has <b>TOP ({top[0]:,}{' PERCENT' if top[1] else ''})</b>, so the file will hold at most that many rows. Remove it for the full cut.", "info")
+    s1, s2, s3 = st.columns([3, 1.3, 1.3], vertical_alignment="bottom")
+    s1.text_input("Save this query as", key="sql_savename", placeholder="e.g. In-force profile - New York only")
+    if s2.button("Save the query", key="sql_savebtn", disabled=not (q_ok and str(ss.sql_savename).strip()), **STRETCH):
+        try:
+            sqlx.save_query(ss.lib.dir, ss.sql_savename, sql)
+            flash(f"Saved '{ss.sql_savename.strip()}'. It is in the Load list, marked (saved).")
+        except sqlx.SqlError as e:
+            flash(str(e), "warn")
+        st.rerun()
+    pick = ss.get("sql_pick") or ""
+    s3.button("Delete the saved one", key="sql_delbtn", on_click=_sql_delete, args=(pick,), disabled=not pick.endswith("  (saved)"), **STRETCH)
+
+    o1, o2, o3, o4 = st.columns([1.2, 1.2, 1.2, 1.4])
+    o1.number_input("Row limit", min_value=1, max_value=5_000_000, step=50_000, key="sql_maxrows", help="Stops a runaway query. If it is reached the result says so.")
+    o2.number_input("Query time limit (seconds)", min_value=10, max_value=3600, step=30, key="sql_query_to", help="A query that runs longer is stopped. It cannot be cancelled from the page once it is running.")
+    o3.selectbox("Dates written as", list(sqlx.DATE_FORMATS), key="sql_datefmt", format_func=lambda x: sqlx.DATE_FORMATS[x])
+    o4.checkbox("Excel-friendly (UTF-8 with BOM)", key="sql_bom")
+    b1, b2, b3 = st.columns([1.6, 2.2, 3], vertical_alignment="bottom")
+    prev = b1.button("Preview 20 rows", key="sql_prev", disabled=not q_ok, **STRETCH)
+    run = b2.button("Run and prepare the CSV", key="sql_run", type="primary", disabled=not q_ok, **STRETCH)
+    b3.text_input("File name", key="sql_fname", placeholder=sqlx.default_file_name(sql))
+
+    if prev or run:
+        ss.sql_err, ss.sql_result = None, None
+        cap = int(ss.sql_maxrows)
+        bar = st.progress(0.0, text="Connecting...")
+        try:
+            res = sqlx.run_query(_sql_settings(), sql, max_rows=cap, date_format=ss.sql_datefmt, bom=bool(ss.sql_bom), preview_only=20 if prev else 0,
+                                 progress=None if prev else (lambda n, t: bar.progress(min(n / cap, 1.0), text=f"{n:,} rows read  ·  {t:.0f} s")))
+            res["sql"] = sql
+            ss.sql_result = res
+        except sqlx.SqlError as e:
+            ss.sql_err = (str(e), e.hint)
+        finally:
+            bar.empty()
+
+    # ---- 3 result ---------------------------------------------------------------------------------------------------------------
+    err, res = ss.get("sql_err"), ss.get("sql_result")
+    if err:
+        banner(f"<b>{_html.escape(err[0])}</b>" + (f"<br>{_html.escape(err[1])}" if err[1] else ""), "bad")
+    if res:
+        st.markdown("**3  Result**")
+        if res["preview_only"]:
+            banner(f"Preview of the first {res['rows']:,} rows ({res['columns']} columns, {res['seconds']:.0f} s). Nothing is kept as a file - press <b>Run and prepare the CSV</b> for the whole result.", "info")
+        else:
+            kpis([("Rows", f"{res['rows']:,}", "in the file", ""), ("Columns", f"{res['columns']:,}", "", ""), ("File size", f"{res['size'] / 1e6:,.1f} MB", "CSV, UTF-8" + (" with BOM" if ss.sql_bom else ""), ""),
+                  ("Time", f"{res['seconds']:.0f} s", f"started {res['started'][11:]}", "")])
+            if res["truncated"]:
+                banner(f"<b>Stopped at the row limit ({int(ss.sql_maxrows):,}).</b> The file is incomplete - raise the row limit, or add a filter to the query.", "warn")
+            name = (str(ss.sql_fname).strip() or sqlx.default_file_name(res["sql"]))
+            name = name if name.lower().endswith(".csv") else name + ".csv"
+            d1, d2 = st.columns([2, 5])
+            d1.download_button("Download the CSV", res["csv"], name, "text/csv", type="primary", key="sql_dl", **STRETCH)
+            d2.markdown(f'<p class="note">{_html.escape(name)} · dates as {sqlx.DATE_FORMATS[ss.sql_datefmt]} · empty values are blank</p>', unsafe_allow_html=True)
+        names = _sql_unique(res["names"])
+        pv = pd.DataFrame(res["preview"], columns=names)
+        st.caption(f"First {len(pv):,} rows, as written to the file" if len(pv) else "No rows came back.")
+        show_df(pv)
+        with st.expander("The SQL that was run"):
+            st.code(res["sql"], language="sql")
+
+
 # ---- main -------------------------------------------------------------------------------------------------------------
 def main():
     st.set_page_config(page_title=APP_TITLE, layout="wide", initial_sidebar_state="collapsed")
@@ -8695,11 +8904,11 @@ def main():
     nav()
     ss = st.session_state
     page = ss.page
-    if page not in ("Upload", "Library", "Instructions", "Rules", "EDW", "Exposure") and ss.raw is None:
+    if page not in ("Upload", "Library", "Instructions", "Rules", "EDW", "Exposure", "SQL") and ss.raw is None:
         page = "Upload"
     try:
         {"Upload": page_upload, "Review": page_review, "Check": page_check, "Export": page_export,
-         "Rules": page_rules, "Instructions": page_instructions, "Library": page_library, "EDW": page_edw, "Exposure": page_exposure}[page]()
+         "Rules": page_rules, "Instructions": page_instructions, "Library": page_library, "EDW": page_edw, "Exposure": page_exposure, "SQL": page_sql}[page]()
     except st.errors.StreamlitAPIException:
         raise
     except Exception as e:  # keep the app usable and show something actionable
