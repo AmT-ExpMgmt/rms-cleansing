@@ -64,9 +64,14 @@ except Exception as _sqlx_err:                   # pragma: no cover
 # Version control - keep APP_VERSION and CHANGELOG up to date with every change (newest first).
 # The Instructions page, the review workbook, the export history and CHANGELOG.md are all fed from here.
 # ----------------------------------------------------------------------------------------------------------------------
-APP_VERSION = "3.4.0"
-APP_DATE = "2026-12-21"
+APP_VERSION = "3.5.0"
+APP_DATE = "2026-12-30"
 CHANGELOG = [
+    ("3.5.0", "2026-12-30", [
+        "SQL extract now works the way IT set up Posit Connect: Posit's own SQLServer driver, Windows (Kerberos) sign-in as the content's service account, and the server's full name. No SQL login or password is needed.",
+        "Fixed: edw_sql_v3_4_0.py was missing from manifest.json, so it was never deployed to Posit Connect; and Posit's driver was not recognised, because its name has no space.",
+        "The connection test explains a missing Kerberos set-up, a short server name and a missing GROUP BY, and says who to ask. New built-in query: in-force totals by state, profit centre and product.",
+    ]),
     ("3.4.0", "2026-12-21", [
         "New page: SQL extract. Run a read-only SELECT on the EDW server (ANAPDLEDW, Analytics.prp.vPropertyProfile) and download the result as a CSV. Step 1 tests the connection one step at a time (ODBC driver, server name, port, login, "
         "permission on the view) and says what to ask for when a step fails. Step 2 is the query box with built-in examples (your in-force property profile query, first 1,000 rows or every in-force location) and queries you save yourself. "
@@ -8776,12 +8781,14 @@ def _sql_connection_panel(drivers: list):
             u1.text_input("User", key="sql_user")
             u2.text_input("Password", key="sql_password", type="password", help="Never saved: it lives only in this browser session. Or set EDW_SQL_USER and EDW_SQL_PASSWORD as environment variables.")
         else:
-            st.markdown('<p class="note">A Windows login is <b>the account the app runs as</b>. On your own PC that is you. On Posit Connect it is the account Connect runs as, which is probably not you and may have no access - '
-                        'use a SQL login or a service account there.</p>', unsafe_allow_html=True)
+            st.markdown('<p class="note">A Windows login is <b>the account the app runs as</b>. On your own PC that is you. On Posit Connect it is the service account IT gives this app, '
+                        'so that account needs the access, not you.</p>', unsafe_allow_html=True)
         with st.expander("Advanced"):
             a1, a2 = st.columns(2)
-            a1.selectbox("ODBC driver", [""] + drivers, key="sql_driver", format_func=lambda d: d or "The newest one found")
+            a1.selectbox("ODBC driver", [""] + drivers, key="sql_driver", format_func=lambda d: d or "Chosen for you")
             a2.number_input("Login time limit (seconds)", min_value=5, max_value=600, step=5, key="sql_login_to")
+            if sqlx.pick_driver(drivers, ss.sql_driver) == sqlx.POSIT_DRIVER:
+                st.caption("The options below are for Microsoft's drivers. Posit's SQLServer driver does not use them.")
             b1, b2, b3 = st.columns(3)
             b1.checkbox("Encrypt the connection", key="sql_encrypt")
             b2.checkbox("Trust the server certificate", key="sql_trust", help="Needed when this machine does not trust the server's TLS certificate.")

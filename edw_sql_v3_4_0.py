@@ -13,7 +13,12 @@ What it does and does not do
   * Only SELECT (or WITH ... SELECT) is accepted, one statement, no INTO / EXEC / INSERT / UPDATE / DELETE / DROP ... That is a guard against mistakes, NOT security: the real protection is that your login can only read.
   * The query time limit is set on the CONNECTION before the cursor exists (pyodbc has no cursor.timeout) - a query that runs too long is stopped and says so.
   * The rows are streamed straight into the CSV in chunks, so a 140,000-row x 233-column read does not need a DataFrame in memory. A row cap stops a runaway query, and the result says if it was reached.
-  * pyodbc and the Microsoft ODBC driver are only needed when you connect; importing this module needs neither.
+  * pyodbc and an ODBC driver are only needed when you connect; importing this module needs neither.
+
+Two places, two connections (connection_string picks by driver)
+  * On Windows: Microsoft's ODBC driver, and a Windows login is you.
+  * On Posit Connect: Posit's own driver, called SQLServer (no space), with the connection text IT asks for. A Windows login is the service account IT has given this content through Kerberos,
+    and the server needs its FULL name (with the domain): set EDW_SQL_SERVER in the Vars tab.
 """
 from __future__ import annotations
 
@@ -23,12 +28,14 @@ import decimal
 import io
 import json
 import os
+import platform
 import re
 import socket
 import time
 from pathlib import Path
 
-SQL_VERSION = "1.0.0"
+SQL_VERSION = "1.1.0"
+POSIT_DRIVER = "SQLServer"                         # Posit's professional driver on Posit Connect; Microsoft's are called "ODBC Driver 17 for SQL Server" and so on
 SERVER_DEFAULT, DATABASE_DEFAULT, PORT_DEFAULT = "ANAPDLEDW", "Analytics", 1433
 VIEW_DEFAULT = "prp.vPropertyProfile"
 DATE_FORMATS = {"%Y-%m-%d": "yyyy-mm-dd", "%d/%m/%Y": "dd/mm/yyyy (UK)", "%m/%d/%Y": "mm/dd/yyyy (US)"}
@@ -61,9 +68,14 @@ _FROM_WHERE = ("\nFROM   [Analytics].[prp].[vPropertyProfile]\n"
                "  AND  RiskState IS NOT NULL\n"
                "  AND  TIV <> 0\n"
                "  AND  PropertyPremium <> 0")
+_GROUPS = ("Format([ReportDate], 'dd/MM/yyyy')", "RiskState", "ProfitCenterLevel1", "ProfitCenterDistribution", "ProfitCenterGroup", "ProfitCenterName", "PropertySegmentGroup", "ProductType")
+_BY_STATE = ("SELECT " + "\n     , ".join((_GROUPS[0] + " AS ReportDate",) + _GROUPS[1:]) + "\n     , COUNT(DISTINCT [PolicyNumber]) AS PolicyCount"
+             "\n     , COUNT(CASE WHEN BuildingNum <> 0 THEN [BuildingNum] END) AS BuildingCount\n     , SUM([TIV]) AS TIV\n     , SUM([PropertyPremium]) AS PropertyPremium"
+             + _FROM_WHERE + "\nGROUP  BY " + "\n     , ".join(_GROUPS))
 EXAMPLES = {
     "In-force property profile - first 1,000 rows (a test)": _SELECT.format(top="TOP (1000)\n       ") + _FROM_WHERE,
     "In-force property profile - every in-force location": _SELECT.format(top="") + _FROM_WHERE,
+    "In-force totals by state, profit centre and product": _BY_STATE,
     "Report dates and row counts (can be slow - raise the time limit)": ("SELECT ReportDate, COUNT_BIG(*) AS Locations\nFROM   [Analytics].[prp].[vPropertyProfile]\n"
                                                                      "WHERE  InforceFlag = 'Y'\nGROUP  BY ReportDate\nORDER  BY ReportDate DESC"),
 }
@@ -126,16 +138,19 @@ def odbc_status():
     except ImportError as e:
         return False, (f"pyodbc could not be loaded ({e}). Add 'pyodbc' to requirements.txt. On Linux, 'libodbc.so.2 not found' means the unixODBC system package (unixodbc) is missing - "
                        "an administrator installs it together with the Microsoft ODBC driver (msodbcsql18)."), []
-    drivers = [d for d in pyodbc.drivers() if "SQL Server" in d]
+    pyodbc.pooling = False                                       # each connection signs in afresh, so none outlives its Kerberos ticket
+    drivers = [d for d in pyodbc.drivers() if "sqlserver" in d.replace(" ", "").lower()]
     if not drivers:
         return False, ("pyodbc is installed but no SQL Server ODBC driver is. Install 'Microsoft ODBC Driver 18 for SQL Server' (or 17). On Windows it is an MSI from Microsoft; "
-                       "on the Posit Connect server an administrator must install msodbcsql18 - it is an operating-system package, so requirements.txt cannot install it."), []
+                       "on Posit Connect the driver is part of the execution environment (image): in the content's Settings > Runtime choose the one with 'krb' and 'pro' in its name."), []
     return True, f"pyodbc {pyodbc.version}; drivers: {', '.join(drivers)}", drivers
 
 
 def pick_driver(drivers: list, wanted: str = "") -> str:
     if wanted and wanted in drivers:
         return wanted
+    if platform.system() != "Windows" and POSIT_DRIVER in drivers:
+        return POSIT_DRIVER
     return ([d for d in drivers if "18" in d] or [d for d in drivers if "17" in d] or drivers or [""])[0]
 
 
@@ -146,6 +161,10 @@ def _odbc_value(v: str) -> str:
 
 
 def connection_string(s: dict, driver: str, password: str | None = None) -> str:
+    if driver == POSIT_DRIVER:                                   # exactly what IT's guide gives; the Microsoft options (Encrypt, TrustServerCertificate ...) are not for this driver
+        parts = [f"Driver={{{driver}}}", f"Server={s['server']}" + ("" if int(s["port"]) == PORT_DEFAULT else f",{int(s['port'])}"), f"Database={s['database']}"]
+        return ";".join(parts + (["Trusted_Connection=true", "Integrated_Security=true"] if s["auth"] == "windows"
+                                 else [f"UID={_odbc_value(s['user'])}", f"PWD={_odbc_value(s['password'] if password is None else password)}"]))
     parts = [f"DRIVER={{{driver}}}", f"SERVER={s['server']},{int(s['port'])}", f"DATABASE={s['database']}", f"LoginTimeout={int(s['login_timeout'])}"]
     if s["auth"] == "windows":
         parts.append("Trusted_Connection=yes")
@@ -162,6 +181,16 @@ def connection_string(s: dict, driver: str, password: str | None = None) -> str:
     return ";".join(parts)
 
 
+def name_problem(s: dict, driver: str):
+    """-> (what, what to do) when the server or database cannot be right, else None."""
+    if not re.fullmatch(r"[\w.\-]+(\\[\w$\-]+)?", s["server"] or "") or not re.fullmatch(r"[\w .$\-]+", s["database"] or ""):
+        return "Check the server and the database: they can only hold letters, numbers, dots, hyphens and underscores.", ""
+    if driver == POSIT_DRIVER and "." not in s["server"]:
+        return (f"'{s['server']}' is a short name. On Posit Connect the server needs its full name, with the domain.",
+                f"Type it as {s['server']}.<your company's domain>, or set EDW_SQL_SERVER to it in the content's Vars tab so nobody has to.")
+    return None
+
+
 def hide_password(cs: str) -> str:
     return re.sub(r"(?i)\bPWD=(\{(?:[^}]|\}\})*\}|[^;]*)", "PWD=***", cs)
 
@@ -171,6 +200,12 @@ def explain(err, s: dict | None = None):
     msg = str(err)
     low = msg.lower()
     s = s or {}
+    if re.search(r"kerberos|gssapi|sspi|krb5|credentials? cache", low):
+        return ("The app could not sign in: it has no Windows (Kerberos) identity.",
+                "On Posit Connect, ask the K8s Team to configure THIS content for Kerberos so that it can connect to SQL. It is done for each content separately, so another app working does not cover this one. "
+                "The content's name must be in small letters with hyphens only. Driver said: " + msg[:300])
+    if "8120" in msg or "8118" in msg:
+        return ("A column in SELECT is neither added up nor in GROUP BY.", "Finish the query with GROUP BY and list every column that is not inside SUM, COUNT and so on.")
     if "hyt00" in low and "login" not in low:
         return (f"The query ran longer than the {int(s.get('query_timeout', 0)) or 'set'} second limit and was stopped.",
                 "Add a filter (for example AND ReportDate = '2026-12-14'), select fewer columns, or raise the time limit. A heavy read on the primary server is better agreed with the DBAs.")
@@ -181,7 +216,7 @@ def explain(err, s: dict | None = None):
     if "18456" in msg or "login failed" in low:
         return ("The server was reached but refused the login.",
                 "Windows login: your AD account has no login on this server - ask the DBA to add you (or your AD group) with CONNECT and SELECT on the view. "
-                "From Posit Connect a Windows login is the account Connect runs as, which is probably not you: use a SQL login / service account instead.")
+                "On Posit Connect it is the service account that needs this, not you: IT's Database Permissions Request form.")
     if "4060" in msg or "cannot open database" in low:
         return ("The login works but cannot open that database.", "Ask the DBA for access to the database (Analytics), or check the name.")
     if "229" in msg or "permission was denied" in low or "(262)" in msg:
@@ -196,7 +231,7 @@ def explain(err, s: dict | None = None):
         return ("The database is in an availability group and the copy reached is not readable.", "Turn 'Read-only routing' off, or ask the DBA which listener to use for reading.")
     if "10054" in msg or "forcibly closed" in low or "08s01" in low:
         return ("The connection was cut by the server or the network part-way.", "Try again with fewer columns / rows, tick 'Trust the server certificate', and tell the DBA the time it happened.")
-    if "ims01" in low or "data source name not found" in low:
+    if "im002" in low or "can't open lib" in low or "data source name not found" in low:
         return ("The ODBC driver name is not installed on this machine.", "Pick another driver under Advanced, or install the Microsoft ODBC Driver 17 / 18 for SQL Server.")
     return (msg[:400], "")
 
@@ -208,13 +243,20 @@ def connect(s: dict):
         raise SqlError(msg)
     import pyodbc
     driver = pick_driver(drivers, s.get("driver", ""))
+    bad = name_problem(s, driver)
+    if bad:
+        raise SqlError(*bad)
     if s["auth"] == "sql" and not (s.get("user") and s.get("password")):
         raise SqlError("A SQL login needs a user name and a password.")
     try:
         cn = pyodbc.connect(connection_string(s, driver), timeout=int(s["login_timeout"]))
     except pyodbc.Error as e:
         raise SqlError(*explain(e, s))
-    cn.timeout = int(s["query_timeout"])      # the query time limit lives on the connection and is read when a cursor is created: set it BEFORE cursor() is called
+    try:
+        cn.timeout = int(s["query_timeout"])
+    except pyodbc.Error:                      # a driver without a time limit can still run the query
+        pass
+    # the query time limit lives on the connection and is read when a cursor is created: set it BEFORE cursor() is called
     return cn
 
 
@@ -229,7 +271,12 @@ def diagnose(s: dict, view: str = VIEW_DEFAULT):
     ok, msg, drivers = odbc_status()
     if not add("ODBC driver", ok, f"{msg}" if ok else msg, "" if ok else "Without a driver nothing else can be tested."):
         return out
-    add("Driver chosen", True, pick_driver(drivers, s.get("driver", "")))
+    driver = pick_driver(drivers, s.get("driver", ""))
+    add("Driver chosen", True, driver)
+    bad = name_problem(s, driver)
+    if bad:
+        add("Server name", False, *bad)
+        return out
     try:
         ips = sorted({i[4][0] for i in socket.getaddrinfo(s["server"], int(s["port"]), proto=socket.IPPROTO_TCP)})
         add("Server name", True, f"{s['server']} resolves to {', '.join(ips)}")
@@ -258,7 +305,7 @@ def diagnose(s: dict, view: str = VIEW_DEFAULT):
         srv, who, db, ver, upd, status = cur.fetchone()
         add("Server and login", True, f"{srv} as {who}; database {db} is {status}, {upd}; SQL Server {ver}")
         if view:
-            cur.execute("SELECT HAS_PERMS_BY_NAME(?, 'OBJECT', 'SELECT')", f"{s['database']}.{view}")
+            cur.execute("SELECT HAS_PERMS_BY_NAME('{}', 'OBJECT', 'SELECT')".format(f"{s['database']}.{view}".replace("'", "''")))
             r = cur.fetchone()[0]
             if r is None:
                 add("Permission", False, f"{view} was not found, or you cannot see it.", "Check the view name, or ask the DBA for access.")

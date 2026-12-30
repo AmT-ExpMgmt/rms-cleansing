@@ -18,16 +18,19 @@
       "checksum": "f676e85a416c5573f86ccb2be08d6147"
     },
     "app.py": {
-      "checksum": "964769c38c537b9cbb771f20d67dd000"
+      "checksum": "dfbfad18fabaf62f39fdf0420327708b"
     },
     "requirements.txt": {
-      "checksum": "dbf62bb61481788a9b64c0d08501033b"
+      "checksum": "a915015efdf38aca8e9ae05a2c0a6e2f"
     },
     "edw_transform_v3_1_0.py": {
       "checksum": "4fff2a82d3f016dc3c20484ddd9f3b87"
     },
     "edw_dashboard_v3_1_0.py": {
       "checksum": "03e5232d1542c9817d4054332b755ee5"
+    },
+    "edw_sql_v3_4_0.py": {
+      "checksum": "613a39cf4f1a9015d622395bc1c42c1c"
     },
     "edw_exposure.py": {
       "checksum": "5e9b53f951751ed7e48d1686087d59bb"

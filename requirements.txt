@@ -7,4 +7,4 @@ openpyxl>=3.1
 pyarrow>=14
 h3>=4.0,<5
 python-calamine>=0.2
-pyodbc
+pyodbc>=5.0,<6
