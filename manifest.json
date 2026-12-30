@@ -18,7 +18,7 @@
       "checksum": "f676e85a416c5573f86ccb2be08d6147"
     },
     "app.py": {
-      "checksum": "f3e017ffc5f894daf33c2833657e066d"
+      "checksum": "d49c210d20200fd8a2041d6b95c44c93"
     },
     "requirements.txt": {
       "checksum": "a915015efdf38aca8e9ae05a2c0a6e2f"
@@ -30,7 +30,7 @@
       "checksum": "03e5232d1542c9817d4054332b755ee5"
     },
     "edw_sql_v3_4_0.py": {
-      "checksum": "242362f38849b8fa6b49d6a8f20ba945"
+      "checksum": "a07cc784c348741bf571bf811603fe80"
     },
     "edw_exposure.py": {
       "checksum": "5e9b53f951751ed7e48d1686087d59bb"

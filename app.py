@@ -64,9 +64,12 @@ except Exception as _sqlx_err:                   # pragma: no cover
 # Version control - keep APP_VERSION and CHANGELOG up to date with every change (newest first).
 # The Instructions page, the review workbook, the export history and CHANGELOG.md are all fed from here.
 # ----------------------------------------------------------------------------------------------------------------------
-APP_VERSION = "3.6.0"
+APP_VERSION = "3.6.1"
 APP_DATE = "2026-12-30"
 CHANGELOG = [
+    ("3.6.1", "2026-12-30", [
+        "SQL on a Windows PC: any Microsoft ODBC driver from 11 up is used (13 was passed over), and the server's certificate is trusted unless you untick it under Advanced. Posit Connect is unchanged.",
+    ]),
     ("3.6.0", "2026-12-30", [
         "SQL page rebuilt around pulling data and keeping it: pick a query and it loads at once, press Get the data, then download Excel or CSV, or save the result in the app and open it again later without asking SQL Server.",
         "A result with location-level columns opens in Exposure or AmTrust EDW with one click - no download and upload.",

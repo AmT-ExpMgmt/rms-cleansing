@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-SQL_VERSION = "1.2.0"
+SQL_VERSION = "1.2.1"
 POSIT_DRIVER = "SQLServer"                         # Posit's professional driver on Posit Connect; Microsoft's are called "ODBC Driver 17 for SQL Server" and so on
 SERVER_DEFAULT, DATABASE_DEFAULT, PORT_DEFAULT = "ANAPDLEDW", "Analytics", 1433
 VIEW_DEFAULT = "prp.vPropertyProfile"
@@ -150,7 +150,8 @@ def top_in(sql: str):
 def default_settings() -> dict:
     return {"server": os.environ.get("EDW_SQL_SERVER", SERVER_DEFAULT), "port": int(os.environ.get("EDW_SQL_PORT", PORT_DEFAULT)), "database": os.environ.get("EDW_SQL_DATABASE", DATABASE_DEFAULT),
             "auth": "sql" if os.environ.get("EDW_SQL_USER") else "windows", "user": os.environ.get("EDW_SQL_USER", ""), "password": os.environ.get("EDW_SQL_PASSWORD", ""),
-            "driver": "", "encrypt": True, "trust_cert": False, "readonly_intent": False, "multisubnet": False, "login_timeout": 60, "query_timeout": 300}
+            "driver": "", "encrypt": True, "trust_cert": platform.system() == "Windows",     # company servers mostly have certificates a PC does not know
+             "readonly_intent": False, "multisubnet": False, "login_timeout": 60, "query_timeout": 300}
 
 
 def odbc_status():
@@ -173,7 +174,8 @@ def pick_driver(drivers: list, wanted: str = "") -> str:
         return wanted
     if platform.system() != "Windows" and POSIT_DRIVER in drivers:
         return POSIT_DRIVER
-    return ([d for d in drivers if "18" in d] or [d for d in drivers if "17" in d] or drivers or [""])[0]
+    numbered = sorted((int(m.group(1)), d) for d in drivers if (m := re.match(r"ODBC Driver (\d+) for SQL Server$", d)))
+    return numbered[-1][1] if numbered else (drivers or [""])[0]            # the newest of Microsoft's, whichever is installed (13 and 11 too)
 
 
 def _odbc_value(v: str) -> str:

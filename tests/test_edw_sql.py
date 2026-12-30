@@ -55,10 +55,16 @@ def test_posit_connect_uses_its_own_driver_and_text(monkeypatch):
     assert r["csv"] == b"RiskState,TIV\r\nCA,1.5\r\nNY,\r\n" and db.pooling is False
 
 
-def test_windows_is_as_before(monkeypatch):
+def test_windows(monkeypatch):
     db = fake(monkeypatch, ["SQL Server", "ODBC Driver 17 for SQL Server"], system="Windows")
     sx.run_query(settings("SHORT"), "SELECT 1 AS a")
-    assert db.seen[0] == "DRIVER={ODBC Driver 17 for SQL Server};SERVER=SHORT,1433;DATABASE=Analytics;LoginTimeout=60;Trusted_Connection=yes;Encrypt=yes;APP=RMS-Cleansing-Desk"
+    assert db.seen[0] == "DRIVER={ODBC Driver 17 for SQL Server};SERVER=SHORT,1433;DATABASE=Analytics;LoginTimeout=60;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;APP=RMS-Cleansing-Desk"
+
+
+def test_windows_with_only_driver_13(monkeypatch):
+    db = fake(monkeypatch, ["SQL Server", "ODBC Driver 13 for SQL Server"], system="Windows")
+    sx.run_query(settings("SHORT"), "SELECT 1 AS a")
+    assert db.seen[0].startswith("DRIVER={ODBC Driver 13 for SQL Server};SERVER=SHORT,1433") and "Encrypt=yes;TrustServerCertificate=yes" in db.seen[0]
 
 
 def test_short_or_odd_names_are_refused_before_connecting(monkeypatch):
