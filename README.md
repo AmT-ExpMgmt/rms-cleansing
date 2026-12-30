@@ -7,7 +7,7 @@ One Streamlit app, deployed once on Posit Connect:
 | **1 Upload ... 4 Export** | Raw SOV -> column mapping -> cleansed, RMS-ready LOC and ACC files (rebuild of the Excel/VBA Cleansing Tool) |
 | **AmTrust EDW** | The quarterly EDW rollup -> RMS LOC, ACC and summary files (.txt or .csv), with lookups, checks, reconciliation and the QA workbook |
 | **Exposure** | The Property exposure dashboard: map (Uber H3), hazards, accumulation, data quality, UW actions, explore, and **Compare** two extracts month on month. Takes the full EDW extract or the condensed rollup. See [EDW_EXPOSURE.md](EDW_EXPOSURE.md) |
-| **SQL extract** | A read-only query on the EDW server, downloaded as a CSV |
+| **SQL extract** | A read-only query on the EDW server: download Excel or CSV, keep the result in the app (`STORE_DIR/sql_extracts`), or open it in Exposure or AmTrust EDW |
 | Rules, Instructions, Library | Account rules, help, and the shared library |
 
 ## Run it

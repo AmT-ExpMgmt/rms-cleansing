@@ -100,15 +100,143 @@ def test_everything_the_app_imports_is_deployed():
     assert not [f for f, v in files.items() if hashlib.md5((ROOT / f).read_bytes()).hexdigest() != v["checksum"]], "run make_manifest.py"
 
 
-def test_the_page(monkeypatch, tmp_path):
+@pytest.mark.parametrize("sql,word", [("SELECT '--' DELETE FROM t", "DELETE"), ("SELECT 'a' /* ' */ UPDATE t SET a=1 --'", "UPDATE"), ("SELECT 1; SELECT 2", "semicolon"), ("DROP TABLE t", "SELECT"),
+                                      ("SELECT [a]]] TRUNCATE TABLE t", "TRUNCATE"), ("SELECT * INTO x FROM t", "INTO")])
+def test_what_changes_data_is_refused(sql, word):
+    ok, msg = sx.check_sql(sql)
+    assert not ok and word in msg
+
+
+def test_pasted_text_is_cleaned_and_read():
+    q = sx.tidy("SELECT\u00a0\u2018drop; it\u2019 AS a -- update\r\n\u00a0\r\nFROM\u200b t /* a /* set */ b */;")
+    assert q == "SELECT 'drop; it' AS a -- update\n \nFROM t /* a /* set */ b */;" and sx.check_sql(q)[0]
+
+
+def test_stopping_cancels_on_the_server(monkeypatch):
+    import threading
+    db, gate, seen = fake(monkeypatch, ["SQLServer"]), threading.Event(), []
+    real = db.connect
+
+    def connect(cs, **k):
+        cn = real(cs)
+        cur = cn.cursor()
+        cur.execute = lambda *a: (seen.append("run"), gate.wait(5))
+        cur.cancel = lambda: (seen.append("cancel"), gate.set())
+        cn.cursor = lambda: cur
+        return cn
+    db.connect = connect
+    job = sx.Job(settings(), "SELECT 1 AS a")
+    job.start()
+    while "run" not in seen:
+        job.join(0.01)
+    job.stop()
+    job.join(5)
+    assert seen == ["run", "cancel"] and str(job.error) == "Stopped." and job.result is None
+
+
+def test_saved_extracts(monkeypatch, tmp_path):
+    fake(monkeypatch, ["SQLServer"])
+    res = sx.run_query(settings(), "SELECT RiskState, TIV FROM t")
+    a, b = sx.save_extract(tmp_path, "My / data", res), sx.save_extract(tmp_path, "My / data", res)
+    assert a != b and [m["id"] for m in sx.list_extracts(tmp_path)] == [b, a] and res["numeric"] == [1]
+    assert sx.read_extract(tmp_path, a)["csv"] == res["csv"] and sx.read_extract(tmp_path, a)["name"] == "My / data"
+    sx.delete_extract(tmp_path, a)
+    assert [m["id"] for m in sx.list_extracts(tmp_path)] == [b]
+    for bad in ("../library", "", a):
+        with pytest.raises(sx.SqlError):
+            sx.read_extract(tmp_path, bad)
+
+
+@pytest.fixture
+def page(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
     monkeypatch.setenv("STORE_DIR", str(tmp_path))
     monkeypatch.setenv("EDW_SQL_SERVER", FULL)
-    fake(monkeypatch, ["SQLServer"])
-    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
-    at.run()
-    button = next(b for b in at.button if "SQL" in b.label)
-    button.click().run()
-    assert not at.exception and at.text_input(key="sql_server").value == FULL
-    at.button(key="sql_run").click().run()
-    assert not at.exception and at.session_state["sql_result"]["rows"] == 2
+    db = fake(monkeypatch, ["SQLServer"])
+    import streamlit as st
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60).run()
+    yield db, fine(at.button(key="nav_SQL").click().run())
+    st.cache_resource.clear()
+
+
+def fine(at):
+    assert not at.exception, at.exception[0].value
+    return at
+
+
+def test_pull_save_and_open_again(page):
+    db, at = page
+    assert at.text_input(key="sql_server").value == FULL
+    fine(at.selectbox(key="sql_pick").set_value("In-force totals by state, profit centre and product").run())
+    assert "GROUP  BY" in at.text_area(key="sql_text").value
+    fine(at.button(key="sql_run").click().run())
+    res = at.session_state["sql_result"]
+    assert res["rows"] == 2 and res["name"].startswith("In-force totals") and at.button(key="sql_to_x").disabled and at.button(key="sql_to_e").disabled
+    fine(at.button(key="sql_keep").click().run())
+    asked = len(db.seen)
+    fine(at.button(key="nav_Library").click().run())
+    fine(at.button(key="nav_SQL").click().run())
+    assert "GROUP  BY" in at.text_area(key="sql_text").value                        # still there after another page
+    at.session_state["sql_result"] = None
+    fine(at.run())
+    xid = sx.list_extracts(at.session_state["lib"].dir)[0]["id"]
+    fine(at.button(key=f"sql_o_{xid}").click().run())
+    assert at.session_state["sql_result"]["rows"] == 2 and len(db.seen) == asked     # SQL Server was not asked again
+    fine(at.button(key=f"sql_d_{xid}").click().run())
+    assert not sx.list_extracts(at.session_state["lib"].dir)
+
+
+def test_my_own_query_is_saved_and_errors_show(page):
+    db, at = page
+    at.text_area(key="sql_text").set_value("SELECT RiskState\u00a0FROM t").run()
+    at.text_input(key="sql_savename").set_value("Mine").run()
+    fine(at.button(key="sql_savebtn").click().run())
+    fine(at.selectbox(key="sql_pick").set_value("Mine  (saved)").run())
+    assert at.text_area(key="sql_text").value == "SELECT RiskState FROM t" and at.text_input(key="sql_savename").value == "Mine"
+    fine(at.button(key="sql_delbtn").click().run())
+    at.text_area(key="sql_text").set_value("DROP TABLE t").run()
+    assert at.button(key="sql_run").disabled
+
+
+def location_rows(n=60):
+    import edw_exposure as ex
+    import edw_transform_v3_1_0 as edw
+    cols = list(dict.fromkeys(ex.USED_COLUMNS + edw.REQUIRED_EDW_COLUMNS))
+    known = {"RiskState": "CA", "RiskZip": "00501", "RiskCity": "Los Angeles", "RiskCounty": "Los Angeles", "Latitude": 34.05, "Longitude": -118.24, "TIV": 1e6, "BuildingLimit": 8e5, "BuildingAndIBLimit": 8e5,
+             "ReportDate": "2026-12-14", "PolicyEffDate": "2026-01-01", "PolicyExpDate": "2027-01-01", "YearBuilt": 1990, "PropertyPremium": 1000.0, "LocationNum": 1, "ProductType": "CPP"}
+    return cols, [tuple(f"WPP{i:07d}00" if c == "PolicyNumber" else i % 3 + 1 if c == "BuildingNum" else known.get(c) for c in cols) for i in range(n)]
+
+
+@pytest.mark.parametrize("where", ["EDW", "Exposure"])
+def test_locations_go_straight_to_the_other_pages(page, where):
+    import io
+
+    import openpyxl
+    db, at = page
+    cols, rows = location_rows()
+    real = db.connect
+
+    def connect(cs, **k):
+        cn, cur = real(cs), real(cs).cursor()
+        left = list(rows)
+
+        def execute(*a):
+            cur.description = [(c, float if c == "TIV" else str) for c in cols]
+
+        def fetchmany(n):
+            out, left[:] = left[:n], left[n:]
+            return out
+        cur.execute, cur.fetchmany, cn.cursor = execute, fetchmany, lambda: cur
+        return cn
+    db.connect = connect
+    fine(at.button(key="sql_run").click().run())
+    wb = openpyxl.load_workbook(io.BytesIO(at.session_state["sql_xlsx"]))
+    first = dict(zip([c.value for c in wb["Data"][1]], [c.value for c in wb["Data"][2]]))
+    assert first["RiskZip"] == "00501" and first["TIV"] == 1000000 and wb.sheetnames == ["Data", "About"]
+    fine(at.button(key="sql_to_e" if where == "EDW" else "sql_to_x").click().run())
+    assert at.session_state["page"] == where
+    if where == "EDW":
+        assert len(at.session_state["edw_raw"]) == 60 and not at.session_state["edw_missing"]
+    else:
+        assert at.session_state["sig"]

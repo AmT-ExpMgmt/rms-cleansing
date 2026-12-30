@@ -25,16 +25,18 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import decimal
+import gzip
 import io
 import json
 import os
 import platform
 import re
 import socket
+import threading
 import time
 from pathlib import Path
 
-SQL_VERSION = "1.1.0"
+SQL_VERSION = "1.2.0"
 POSIT_DRIVER = "SQLServer"                         # Posit's professional driver on Posit Connect; Microsoft's are called "ODBC Driver 17 for SQL Server" and so on
 SERVER_DEFAULT, DATABASE_DEFAULT, PORT_DEFAULT = "ANAPDLEDW", "Analytics", 1433
 VIEW_DEFAULT = "prp.vPropertyProfile"
@@ -76,6 +78,7 @@ EXAMPLES = {
     "In-force property profile - first 1,000 rows (a test)": _SELECT.format(top="TOP (1000)\n       ") + _FROM_WHERE,
     "In-force property profile - every in-force location": _SELECT.format(top="") + _FROM_WHERE,
     "In-force totals by state, profit centre and product": _BY_STATE,
+    "In-force locations - every column (for the Exposure page; the biggest and slowest)": "SELECT *" + _FROM_WHERE,
     "Report dates and row counts (can be slow - raise the time limit)": ("SELECT ReportDate, COUNT_BIG(*) AS Locations\nFROM   [Analytics].[prp].[vPropertyProfile]\n"
                                                                      "WHERE  InforceFlag = 'Y'\nGROUP  BY ReportDate\nORDER  BY ReportDate DESC"),
 }
@@ -87,13 +90,32 @@ EXAMPLES = {
 _FORBIDDEN = ("INSERT", "UPDATE", "DELETE", "MERGE", "DROP", "ALTER", "CREATE", "TRUNCATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY", "BACKUP", "RESTORE", "SHUTDOWN", "KILL",
               "DBCC", "WAITFOR", "OPENROWSET", "OPENQUERY", "OPENDATASOURCE", "BULK", "INTO", "USE", "DECLARE", "SET", "RECONFIGURE", "COMMIT", "ROLLBACK", "BEGIN")
 _COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-_STRINGS = re.compile(r"'(?:[^']|'')*'|\[[^\]]*\]|\"[^\"]*\"")
+_SKIP = re.compile(r"--[^\n]*|/\*|'(?:[^']|'')*'|\[(?:[^\]]|\]\])*\]|\"(?:[^\"]|\"\")*\"")
+_OPEN_CLOSE = re.compile(r"/\*|\*/")
 _TOP = re.compile(r"\bTOP\s*\(?\s*(\d+)\s*\)?(\s+PERCENT)?", re.I)
 
 
 def strip_sql(sql: str) -> str:
     """The SQL with comments, 'text', [names] and "names" blanked out - so keywords are only looked for in real code."""
-    return _STRINGS.sub(" ", _COMMENT.sub(" ", sql or ""))
+    sql, out, at = sql or "", [], 0
+    while True:                                              # in the order they are written: '--' inside a text is not a comment, and a quote inside a comment starts no text
+        m = _SKIP.search(sql, at)
+        if not m:
+            return "".join(out) + sql[at:]
+        out.append(sql[at:m.start()] + " ")
+        at, depth = m.end(), int(m.group() == "/*")
+        while depth:                                         # SQL Server's comments nest
+            n = _OPEN_CLOSE.search(sql, at)
+            if not n:
+                return "".join(out)
+            depth, at = depth + (1 if n.group() == "/*" else -1), n.end()
+
+
+def tidy(sql: str) -> str:
+    """Text pasted from Word, Outlook or Teams brings spaces SQL Server does not know, and curly quotes."""
+    out = re.sub("[\u00a0\u2000-\u200a\u202f\u3000]", " ", str(sql or ""))
+    out = re.sub("[\u200b-\u200d\u2060\ufeff]", "", out).replace("\r\n", "\n").replace("\r", "\n")
+    return out.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'}).strip()
 
 
 def check_sql(sql: str):
@@ -349,7 +371,7 @@ def _converters(description, date_format: str):
 
 
 def run_query(s: dict, sql: str, max_rows: int = 250_000, date_format: str = "%Y-%m-%d", bom: bool = False, chunk: int = 10_000, preview_rows: int = 200,
-              progress=None, preview_only: int = 0) -> dict:
+              progress=None, preview_only: int = 0, job=None) -> dict:
     """Run one SELECT and stream it into a CSV.  preview_only=N reads just the first N rows (no file is kept; the rest of the result is not fetched).
     -> {csv, rows, columns, names, seconds, truncated, preview (list of rows as written), size, started}"""
     ok, msg = check_sql(sql)
@@ -361,6 +383,9 @@ def run_query(s: dict, sql: str, max_rows: int = 250_000, date_format: str = "%Y
     cap = int(preview_only) if preview_only else int(max_rows)
     try:
         cur = cn.cursor()                                        # after cn.timeout was set in connect()
+        if job is not None:
+            job.cursor, job.stage = cur, "Waiting for SQL Server"
+            job.check()
         try:
             cur.execute(sql)
         except pyodbc.Error as e:
@@ -377,6 +402,8 @@ def run_query(s: dict, sql: str, max_rows: int = 250_000, date_format: str = "%Y
         w.writerow(names)
         n, preview, truncated = 0, [], False
         while n < cap:
+            if job is not None:
+                job.check()
             try:
                 rows = cur.fetchmany(min(int(chunk), cap - n))
             except pyodbc.Error as e:
@@ -406,12 +433,102 @@ def run_query(s: dict, sql: str, max_rows: int = 250_000, date_format: str = "%Y
         if preview_only:
             buf.write(sio.getvalue().encode("utf-8"))
         return {"csv": b"" if preview_only else buf.getvalue(), "rows": n, "columns": len(names), "names": names, "seconds": round(time.time() - t0, 1), "truncated": truncated,
-                "preview": preview, "size": len(buf.getvalue()) if not preview_only else 0, "started": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "preview_only": bool(preview_only)}
+                "preview": preview, "size": len(buf.getvalue()) if not preview_only else 0, "started": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "preview_only": bool(preview_only),
+                "numeric": [i for i, d in enumerate(cur.description) if d[1] in (int, float, decimal.Decimal)]}
     finally:
         try:
             cn.close()
         except Exception:
             pass
+
+
+class Job(threading.Thread):
+    """run_query on a thread of its own, so the page can show how far it is and stop it. Afterwards either .result or .error is set."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(daemon=True)
+        self.args, self.kw, self.cursor, self.stopped, self.stage, self.rows, self.result, self.error, self.t0 = args, kw, None, False, "Signing in", 0, None, None, time.time()
+
+    def check(self):
+        if self.stopped:
+            raise SqlError("Stopped.")
+
+    def _progress(self, n, _t):
+        self.rows, self.stage = n, "Reading rows"
+
+    def run(self):
+        try:
+            self.result = run_query(*self.args, **self.kw, progress=self._progress, job=self)
+        except Exception as e:  # noqa: BLE001
+            self.error = SqlError("Stopped.") if self.stopped else e if isinstance(e, SqlError) else SqlError(*explain(e, self.args[0]))
+        finally:
+            self.cursor = None
+
+    def stop(self):
+        self.stopped = True
+        try:
+            if self.cursor is not None:
+                self.cursor.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# saved extracts (compressed CSV + a small JSON about it, next to the library)
+# ----------------------------------------------------------------------------------------------------------------------
+def _xdir(folder) -> Path:
+    return Path(folder) / "sql_extracts"
+
+
+def _xfile(folder, xid: str, ext: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", xid or ""):
+        raise SqlError("That is not a saved extract.")
+    return _xdir(folder) / f"{xid}.{ext}"
+
+
+def save_extract(folder, name: str, res: dict) -> str:
+    """Keep a result. The file is written first and the description last, so a half-written one is never listed. -> its id"""
+    name = (name or "").strip()[:80] or "SQL extract"
+    base = f"{dt.datetime.now():%Y%m%d_%H%M%S}_{re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_')[:50] or 'extract'}"
+    try:
+        _xdir(folder).mkdir(parents=True, exist_ok=True)
+        xid, k = base, 2
+        while _xfile(folder, xid, "json").exists():
+            xid, k = f"{base}_{k}", k + 1
+        meta = {**{k: v for k, v in res.items() if k != "csv"}, "id": xid, "name": name}
+        for ext, data in (("csv.gz", gzip.compress(res["csv"], 4)), ("json", json.dumps(meta, default=str).encode("utf-8"))):
+            tmp = _xfile(folder, xid, ext + ".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, _xfile(folder, xid, ext))
+        return xid
+    except OSError as e:
+        raise SqlError(f"Could not save it: {e.strerror or e}.", "The app's folder may be full or read-only. Download the file instead.")
+
+
+def list_extracts(folder) -> list:
+    """What is kept, newest first."""
+    out = []
+    for f in sorted(_xdir(folder).glob("*.json"), reverse=True) if _xdir(folder).exists() else []:
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+            gz = _xfile(folder, f.stem, "csv.gz")
+            if gz.exists() and isinstance(m, dict):
+                out.append({**m, "id": f.stem, "disk": gz.stat().st_size})
+        except (OSError, ValueError, SqlError):
+            pass
+    return out
+
+
+def read_extract(folder, xid: str) -> dict:
+    try:
+        return {**json.loads(_xfile(folder, xid, "json").read_text(encoding="utf-8")), "csv": gzip.decompress(_xfile(folder, xid, "csv.gz").read_bytes())}
+    except (OSError, ValueError, EOFError) as e:
+        raise SqlError("That saved extract cannot be opened any more.", str(e))
+
+
+def delete_extract(folder, xid: str) -> None:
+    for ext in ("json", "csv.gz"):
+        _xfile(folder, xid, ext).unlink(missing_ok=True)
 
 
 def default_file_name(sql: str, rows: int = 0) -> str:

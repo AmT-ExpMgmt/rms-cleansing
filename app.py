@@ -64,9 +64,15 @@ except Exception as _sqlx_err:                   # pragma: no cover
 # Version control - keep APP_VERSION and CHANGELOG up to date with every change (newest first).
 # The Instructions page, the review workbook, the export history and CHANGELOG.md are all fed from here.
 # ----------------------------------------------------------------------------------------------------------------------
-APP_VERSION = "3.5.0"
+APP_VERSION = "3.6.0"
 APP_DATE = "2026-12-30"
 CHANGELOG = [
+    ("3.6.0", "2026-12-30", [
+        "SQL page rebuilt around pulling data and keeping it: pick a query and it loads at once, press Get the data, then download Excel or CSV, or save the result in the app and open it again later without asking SQL Server.",
+        "A result with location-level columns opens in Exposure or AmTrust EDW with one click - no download and upload.",
+        "A running query shows how far it is and can be stopped. Text pasted from Word or Teams is cleaned. ZIP codes and policy numbers keep their zeros in Excel.",
+        "The check that only SELECT can run no longer mistakes text such as '--' for a comment.",
+    ]),
     ("3.5.0", "2026-12-30", [
         "SQL extract now works the way IT set up Posit Connect: Posit's own SQLServer driver, Windows (Kerberos) sign-in as the content's service account, and the server's full name. No SQL login or password is needed.",
         "Fixed: edw_sql_v3_4_0.py was missing from manifest.json, so it was never deployed to Posit Connect; and Posit's driver was not recognised, because its name has no space.",
@@ -7446,12 +7452,13 @@ Your SOV, corrections and accepted warnings are only in this browser session; th
 
     with tabs[9]:
         st.markdown("""
-**SQL extract** runs a read-only query on the EDW server and gives you the result as a CSV - for example the in-force property profile (`Analytics.prp.vPropertyProfile`) for one report date, a state or a profit centre.
-1. **Connection.** The defaults are `ANAPDLEDW`, port 1433, database `Analytics`. Press *Test the connection*: it checks the ODBC driver, the server name, the port, the login and your SELECT permission on the view, and stops at the first step that fails with what to ask for. Do this once per session.
-2. **Query.** Choose a built-in query (the first has TOP (1000) - a light test) or paste your own. Only one SELECT (or WITH ... SELECT) is accepted. *Preview 20 rows* reads just 20. Save a query you will use again.
-3. **Run and prepare the CSV**, then **Download**. Set the row limit and the time limit first for a big read. Dates are written yyyy-mm-dd unless you choose UK or US order.
-**Windows login or SQL login?** A Windows login is the account the app runs as. On your own PC that is you. On Posit Connect it is the account Connect runs as - probably not you - so use a SQL login or a service account there (or set EDW_SQL_USER and EDW_SQL_PASSWORD on the content).
-**What is needed on the machine that runs the app.** `pyodbc` (in requirements.txt) and the **Microsoft ODBC Driver 17 or 18 for SQL Server**. On Windows the driver is an MSI; on the Posit Connect server an administrator installs `msodbcsql18` and `unixodbc` - they are operating-system packages, so requirements.txt cannot install them.
+**SQL extract** runs a read-only query on the EDW server - for example the in-force property profile (`Analytics.prp.vPropertyProfile`) - and lets you download the result, keep it in the app, or use it on another page.
+1. **Connection.** Press *Test the connection*: it checks the driver, the server name, the port, the login and your SELECT permission on the view, and stops at the first step that fails with what to ask for. Do this once.
+2. **Query.** Pick a saved or built-in query, or paste your own. Only one SELECT (or WITH ... SELECT) is accepted. *Preview 20 rows* reads just 20. *Save this query* keeps it for next time.
+3. **Get the data.** You see how far it is, and *Stop* cancels it. Then download Excel or CSV, or **Save in the app**: it stays under *Saved extracts* for everyone who uses the app and opens again without asking SQL Server.
+4. **Use it.** *Open in Exposure* and *Open in AmTrust EDW* take the rows straight there when the columns they need are in the query. A query that only gives totals cannot go there.
+**Who signs in?** On your own PC it is you. On Posit Connect it is the service account IT gives this content. IT has to set the content up for Kerberos (its name in small letters with hyphens only), and the account needs read access to the database. No password is needed.
+**What is needed on the machine that runs the app.** On Posit Connect: the server's full name, with the domain, in `EDW_SQL_SERVER` (Vars tab), and an execution environment with Posit's `SQLServer` driver. On Windows: Microsoft's ODBC Driver 17 or 18 for SQL Server.
 **It timed out at the login.** Leave *Read-only routing* off (it timed out from the test PC), raise the login time limit, or try MultiSubnetFailover. **It stopped at the time limit.** Add a filter such as `AND ReportDate = '2026-12-14'`, select fewer columns, or raise the time limit. A very heavy read on the primary server is best agreed with the DBAs.
 **The file has fewer rows than I expected.** Look for TOP in the query, and for the *Stopped at the row limit* message.
 **Is it safe?** The page only sends a single SELECT, and blocks INSERT, UPDATE, DELETE, MERGE, DROP, ALTER, CREATE, TRUNCATE, EXEC, INTO and the like. That is a guard against mistakes. The real protection is that the login can only read - ask for a read-only login rather than relying on the guard.
@@ -7594,8 +7601,11 @@ def _edw_quarter_from_name(name: str) -> str:
 
 
 def _edw_load_file(up):
+    _edw_load_bytes(up.getvalue(), up.name)
+
+
+def _edw_load_bytes(data: bytes, name: str):
     ss = st.session_state
-    data = up.getvalue()
     sig = _sha(data)
     if ss.get("edw_sig") == sig:
         return
@@ -7605,14 +7615,14 @@ def _edw_load_file(up):
         flash(f"Could not read that file as a CSV: {e}", "warn")
         return
     miss = [c for c in edw_mod.REQUIRED_EDW_COLUMNS if c not in raw.columns]
-    ss.update(edw_raw=raw, edw_name=up.name, edw_sig=sig, edw_res=None, edw_res_key=None, edw_export={}, edw_missing=miss, edw_quarter=_edw_quarter_from_name(up.name),
+    ss.update(edw_raw=raw, edw_name=name, edw_sig=sig, edw_res=None, edw_res_key=None, edw_export={}, edw_missing=miss, edw_quarter=_edw_quarter_from_name(name),
               edw_excl={}, edw_skip_occ=set(), edw_skip_chk=set(), edw_dash_cache=None)
     for k in [k for k in ss.keys() if str(k).startswith("dsh_")]:
         ss.pop(k, None)
     if miss:
         flash("That file is missing EDW column(s): " + ", ".join(miss) + ". Is it the CPP Rollup export?", "warn")
     else:
-        flash(f"Loaded {up.name}: {len(raw):,} rows, {raw['PolicyNumber'].nunique():,} policies.")
+        flash(f"Loaded {name}: {len(raw):,} rows, {raw['PolicyNumber'].nunique():,} policies.")
     st.rerun()
 
 
@@ -8721,15 +8731,15 @@ def page_edw():
 
 
 # ---- SQL extract: run a read-only query on the EDW server and download the result as a CSV --------------------------------------------
-#   Engine: edw_sql_v3_4_0.py (no Streamlit in it). This page: 1 Connection (with a step-by-step test) -> 2 Query -> 3 Result and download.
+#   Engine: edw_sql_v3_4_0.py (no Streamlit in it). This page: 1 Connection (with a step-by-step test) -> 2 Query -> 3 Result: download, save or use -> saved extracts.
 def _sql_init():
     ss = st.session_state
     d = sqlx.default_settings()
     for k, v in (("sql_server", d["server"]), ("sql_port", d["port"]), ("sql_database", d["database"]), ("sql_auth", d["auth"]), ("sql_user", d["user"]), ("sql_password", d["password"]),
                  ("sql_driver", ""), ("sql_encrypt", d["encrypt"]), ("sql_trust", d["trust_cert"]), ("sql_ro", d["readonly_intent"]), ("sql_msf", d["multisubnet"]),
                  ("sql_login_to", d["login_timeout"]), ("sql_query_to", d["query_timeout"]), ("sql_maxrows", 250000), ("sql_datefmt", "%Y-%m-%d"), ("sql_bom", False),
-                 ("sql_view", sqlx.VIEW_DEFAULT), ("sql_text", list(sqlx.EXAMPLES.values())[0]), ("sql_result", None), ("sql_diag", None), ("sql_err", None), ("sql_savename", ""), ("sql_fname", "")):
-        ss.setdefault(k, v)
+                 ("sql_view", sqlx.VIEW_DEFAULT), ("sql_text", list(sqlx.EXAMPLES.values())[0]), ("sql_result", None), ("sql_diag", None), ("sql_err", None), ("sql_savename", ""), ("sql_xlsx", None)):
+        ss.setdefault(k, (ss.get("sql_kept") or {}).get(k, v))
 
 
 def _sql_settings() -> dict:
@@ -8740,18 +8750,19 @@ def _sql_settings() -> dict:
 
 
 def _sql_load(qs: dict):
+    """A query was picked: put it in the box (and its name in the name box)."""
     ss = st.session_state
     pick = ss.get("sql_pick")
     if pick in qs:
-        ss["sql_text"] = qs[pick]
-        ss["sql_result"], ss["sql_err"] = None, None
+        ss.sql_text = qs[pick]
+        ss.sql_savename = pick[:-len(SQL_MINE)] if pick.endswith(SQL_MINE) else ""
 
 
 def _sql_delete(pick: str):
     """Button callback (it runs before the selectbox is drawn, so the choice can be cleared)."""
     ss = st.session_state
-    if pick.endswith("  (saved)"):
-        sqlx.delete_query(ss.lib.dir, pick[:-len("  (saved)")])
+    if pick.endswith(SQL_MINE):
+        sqlx.delete_query(ss.lib.dir, pick[:-len(SQL_MINE)])
         ss["sql_pick"] = None
         flash("Deleted.")
 
@@ -8816,7 +8827,7 @@ def page_sql():
         return
     show_flash()
     st.markdown('<style>textarea[aria-label="SQL"] { font-family: Consolas, "Cascadia Mono", "Courier New", monospace !important; font-size: .84rem !important; line-height: 1.35 !important; }</style>', unsafe_allow_html=True)
-    st.markdown('<p class="note">Run a <b>read-only</b> query on the EDW server and download the result as a CSV. Only <b>SELECT</b> can be run (no INSERT, UPDATE, DELETE, EXEC, INTO ...), one statement at a time. '
+    st.markdown('<p class="note">Run a <b>read-only</b> query on the EDW server, then download the result, keep it in the app, or open it in Exposure. Only <b>SELECT</b> can be run (no INSERT, UPDATE, DELETE, EXEC, INTO ...), one statement at a time. '
                 'That check is a guard against mistakes - the real protection is that your login can only read.</p>', unsafe_allow_html=True)
     ok, msg, drivers = sqlx.odbc_status()
     if not ok:
@@ -8828,78 +8839,209 @@ def page_sql():
     # ---- 2 query ----------------------------------------------------------------------------------------------------------------
     st.markdown("**2  Query**")
     saved = sqlx.load_saved(ss.lib.dir)
-    qs = {**sqlx.EXAMPLES, **{f"{n}  (saved)": v["sql"] for n, v in saved.items()}}
-    p1, p2 = st.columns([5, 1.2], vertical_alignment="bottom")
-    p1.selectbox("Load a query", list(qs), index=None, key="sql_pick", placeholder="Choose a built-in or a saved query")
-    p2.button("Load it", key="sql_loadbtn", on_click=_sql_load, args=(qs,), disabled=ss.get("sql_pick") is None, **STRETCH)
-    st.text_area("SQL", key="sql_text", height=330, help="Press Ctrl+Enter (or click outside the box) after typing so the page sees the change.")
-    sql = ss.sql_text
+    qs = {**{f"{n}{SQL_MINE}": v["sql"] for n, v in saved.items()}, **sqlx.EXAMPLES}
+    st.selectbox("Start from", list(qs), index=None, key="sql_pick", placeholder="Choose one of your saved queries or a built-in one, or type below", on_change=_sql_load, args=(qs,))
+    st.text_area("SQL", key="sql_text", height=330, help="Paste from anywhere: odd spaces and curly quotes from Word or Teams are put right.")
+    sql = sqlx.tidy(ss.sql_text)
     q_ok, q_msg = sqlx.check_sql(sql)
     top = sqlx.top_in(sql) if q_ok else None
     if not q_ok:
         banner(_html.escape(q_msg), "warn")
     elif top:
-        banner(f"The query has <b>TOP ({top[0]:,}{' PERCENT' if top[1] else ''})</b>, so the file will hold at most that many rows. Remove it for the full cut.", "info")
-    s1, s2, s3 = st.columns([3, 1.3, 1.3], vertical_alignment="bottom")
-    s1.text_input("Save this query as", key="sql_savename", placeholder="e.g. In-force profile - New York only")
-    if s2.button("Save the query", key="sql_savebtn", disabled=not (q_ok and str(ss.sql_savename).strip()), **STRETCH):
-        try:
-            sqlx.save_query(ss.lib.dir, ss.sql_savename, sql)
-            flash(f"Saved '{ss.sql_savename.strip()}'. It is in the Load list, marked (saved).")
-        except sqlx.SqlError as e:
-            flash(str(e), "warn")
-        st.rerun()
-    pick = ss.get("sql_pick") or ""
-    s3.button("Delete the saved one", key="sql_delbtn", on_click=_sql_delete, args=(pick,), disabled=not pick.endswith("  (saved)"), **STRETCH)
+        banner(f"The query has <b>TOP ({top[0]:,}{' PERCENT' if top[1] else ''})</b>, so you get at most that many rows. Remove it for all of them.", "info")
+    b1, b2, _ = st.columns([2, 1.4, 3], vertical_alignment="bottom")
+    run = b1.button("Get the data", key="sql_run", type="primary", disabled=not q_ok, **STRETCH)
+    prev = b2.button("Preview 20 rows", key="sql_prev", disabled=not q_ok, **STRETCH)
+    e1, e2 = st.columns(2)
+    with e1.expander("Save this query"):
+        st.text_input("Name", key="sql_savename", placeholder="e.g. In-force profile - New York only")
+        s1, s2 = st.columns(2)
+        if s1.button("Save the query", key="sql_savebtn", disabled=not (q_ok and str(ss.sql_savename).strip()), **STRETCH):
+            try:
+                sqlx.save_query(ss.lib.dir, ss.sql_savename, sql)
+                flash(f"Saved '{ss.sql_savename.strip()}'. It is at the top of the 'Start from' list.")
+            except (sqlx.SqlError, OSError) as e:
+                flash(f"Could not save the query: {e}", "warn")
+            st.rerun()
+        pick = ss.get("sql_pick") or ""
+        s2.button("Delete the picked one", key="sql_delbtn", on_click=_sql_delete, args=(pick,), disabled=not pick.endswith(SQL_MINE), **STRETCH)
+    with e2.expander("Limits and dates"):
+        o1, o2 = st.columns(2)
+        o1.number_input("Row limit", min_value=1, max_value=5_000_000, step=50_000, key="sql_maxrows", help="Stops a runaway query. If it is reached the result says so.")
+        o2.number_input("Query time limit (seconds)", min_value=10, max_value=3600, step=30, key="sql_query_to", help="A query that runs longer is stopped.")
+        o1.selectbox("Dates written as", list(sqlx.DATE_FORMATS), key="sql_datefmt", format_func=lambda x: sqlx.DATE_FORMATS[x], help="Keep yyyy-mm-dd if the data goes on to the Exposure or AmTrust EDW page.")
+        o2.checkbox("CSV marked as UTF-8 for Excel", key="sql_bom")
 
-    o1, o2, o3, o4 = st.columns([1.2, 1.2, 1.2, 1.4])
-    o1.number_input("Row limit", min_value=1, max_value=5_000_000, step=50_000, key="sql_maxrows", help="Stops a runaway query. If it is reached the result says so.")
-    o2.number_input("Query time limit (seconds)", min_value=10, max_value=3600, step=30, key="sql_query_to", help="A query that runs longer is stopped. It cannot be cancelled from the page once it is running.")
-    o3.selectbox("Dates written as", list(sqlx.DATE_FORMATS), key="sql_datefmt", format_func=lambda x: sqlx.DATE_FORMATS[x])
-    o4.checkbox("Excel-friendly (UTF-8 with BOM)", key="sql_bom")
-    b1, b2, b3 = st.columns([1.6, 2.2, 3], vertical_alignment="bottom")
-    prev = b1.button("Preview 20 rows", key="sql_prev", disabled=not q_ok, **STRETCH)
-    run = b2.button("Run and prepare the CSV", key="sql_run", type="primary", disabled=not q_ok, **STRETCH)
-    b3.text_input("File name", key="sql_fname", placeholder=sqlx.default_file_name(sql))
-
+    if ss.pop("sql_stopped", False):
+        banner("Stopped. SQL Server was told to cancel the query.", "info")
     if prev or run:
-        ss.sql_err, ss.sql_result = None, None
-        cap = int(ss.sql_maxrows)
-        bar = st.progress(0.0, text="Connecting...")
-        try:
-            res = sqlx.run_query(_sql_settings(), sql, max_rows=cap, date_format=ss.sql_datefmt, bom=bool(ss.sql_bom), preview_only=20 if prev else 0,
-                                 progress=None if prev else (lambda n, t: bar.progress(min(n / cap, 1.0), text=f"{n:,} rows read  ·  {t:.0f} s")))
-            res["sql"] = sql
-            ss.sql_result = res
-        except sqlx.SqlError as e:
-            ss.sql_err = (str(e), e.hint)
-        finally:
-            bar.empty()
+        ss.sql_err, ss.sql_result, ss.sql_xlsx = None, None, None
+        job = sqlx.Job(_sql_settings(), sql, max_rows=int(ss.sql_maxrows), date_format=ss.sql_datefmt, bom=bool(ss.sql_bom), preview_only=20 if prev else 0)
+        _sql_wait(job, int(ss.sql_maxrows))
+        if job.error:
+            ss.sql_err = (str(job.error), job.error.hint)
+        else:
+            picked = ss.get("sql_pick") or ""
+            same = picked in qs and sqlx.tidy(qs[picked]) == sql                                # only call the result by the picked query's name when it IS that query
+            name = (picked[:-len(SQL_MINE)] if picked.endswith(SQL_MINE) else picked.split(" (")[0]) if same else sqlx.default_file_name(sql).rsplit("_", 2)[0]
+            ss.sql_result = {**job.result, "sql": sql, "name": name, "server": ss.sql_server, "database": ss.sql_database}
 
-    # ---- 3 result ---------------------------------------------------------------------------------------------------------------
     err, res = ss.get("sql_err"), ss.get("sql_result")
     if err:
         banner(f"<b>{_html.escape(err[0])}</b>" + (f"<br>{_html.escape(err[1])}" if err[1] else ""), "bad")
     if res:
-        st.markdown("**3  Result**")
-        if res["preview_only"]:
-            banner(f"Preview of the first {res['rows']:,} rows ({res['columns']} columns, {res['seconds']:.0f} s). Nothing is kept as a file - press <b>Run and prepare the CSV</b> for the whole result.", "info")
-        else:
-            kpis([("Rows", f"{res['rows']:,}", "in the file", ""), ("Columns", f"{res['columns']:,}", "", ""), ("File size", f"{res['size'] / 1e6:,.1f} MB", "CSV, UTF-8" + (" with BOM" if ss.sql_bom else ""), ""),
-                  ("Time", f"{res['seconds']:.0f} s", f"started {res['started'][11:]}", "")])
-            if res["truncated"]:
-                banner(f"<b>Stopped at the row limit ({int(ss.sql_maxrows):,}).</b> The file is incomplete - raise the row limit, or add a filter to the query.", "warn")
-            name = (str(ss.sql_fname).strip() or sqlx.default_file_name(res["sql"]))
-            name = name if name.lower().endswith(".csv") else name + ".csv"
-            d1, d2 = st.columns([2, 5])
-            d1.download_button("Download the CSV", res["csv"], name, "text/csv", type="primary", key="sql_dl", **STRETCH)
-            d2.markdown(f'<p class="note">{_html.escape(name)} · dates as {sqlx.DATE_FORMATS[ss.sql_datefmt]} · empty values are blank</p>', unsafe_allow_html=True)
-        names = _sql_unique(res["names"])
-        pv = pd.DataFrame(res["preview"], columns=names)
-        st.caption(f"First {len(pv):,} rows, as written to the file" if len(pv) else "No rows came back.")
+        _sql_result(res)
+    _sql_kept()
+    ss.sql_kept = {k: ss[k] for k in SQL_KEEP}             # Streamlit forgets a page's boxes when another page is open
+
+
+SQL_KEEP = ("sql_server", "sql_port", "sql_database", "sql_auth", "sql_user", "sql_driver", "sql_encrypt", "sql_trust", "sql_ro", "sql_msf", "sql_login_to", "sql_query_to", "sql_maxrows",
+            "sql_datefmt", "sql_bom", "sql_view", "sql_text", "sql_savename")
+
+
+SQL_MINE = "  (saved)"
+SQL_XLSX_CELLS = 6_000_000                     # about 60,000 rows x 100 columns; above it Excel files get slow to make and to open
+SQL_XLSX_ROWS = 1_048_575
+
+
+def _sql_wait(job, cap: int):
+    """Show how far a query is until it ends. Any click (Stop is one) leaves this loop, and leaving it stops the query."""
+    ss = st.session_state
+    bar, stop = st.empty(), st.empty()
+    stop.button("Stop", key="sql_stop", on_click=lambda: ss.update(sql_stopped=True))
+    job.start()
+    try:
+        while job.is_alive():
+            bar.progress(min(job.rows / max(cap, 1), 1.0), text=f"{job.stage}" + (f"  ·  {job.rows:,} rows" if job.rows else "") + f"  ·  {time.time() - job.t0:.0f} s")
+            job.join(0.3)
+    finally:
+        if job.is_alive():
+            job.stop()
+    bar.empty()
+    stop.empty()
+
+
+def _sql_xlsx(res: dict) -> bytes:
+    """The result as a workbook. Only columns SQL Server called numbers become numbers, so a ZIP code or policy number keeps its zeros."""
+    df = pd.read_csv(io.BytesIO(res["csv"]), dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    df.columns = _sql_unique(res["names"])
+    for i in res.get("numeric", []):
+        df[df.columns[i]] = pd.to_numeric(df.iloc[:, i], errors="coerce")
+    about = [["Name", res["name"]], ["Server", res["server"]], ["Database", res["database"]], ["Read on", res["started"]], ["Rows", res["rows"]],
+             ["Complete", "No - stopped at the row limit" if res["truncated"] else "Yes"], ["SQL", ""], *(["", line] for line in res["sql"].split("\n"))]
+    return write_xlsx([sheet_from_df("Data", df), sheet_from_rows("About", about)])
+
+
+def _sql_to_exposure(res: dict):
+    """Open the result on the Exposure page, as if the CSV had been loaded there."""
+    sig = hashlib.md5(res["csv"]).hexdigest()
+    try:
+        xui.EMBED = True
+        d = xui.open_saved(sig)
+        d = d if d is not None else xui.load_new(res["csv"], f"{res['name']}.csv", sig)
+    except Exception as e:  # noqa: BLE001
+        banner(f"<b>The Exposure page could not read this result.</b><br>{_esc(str(e))}", "bad")
+        return
+    xui.activate(sig, d)
+    goto("Exposure")
+    st.rerun()
+
+
+def _sql_result(res: dict):
+    import html as _html
+    ss = st.session_state
+    st.markdown("**3  Result**")
+    names = _sql_unique(res["names"])
+    pv = pd.DataFrame(res["preview"], columns=names)
+    if res["preview_only"]:
+        banner(f"Preview of the first {res['rows']:,} rows ({res['columns']} columns, {res['seconds']:.0f} s). Press <b>Get the data</b> for everything.", "info")
         show_df(pv)
-        with st.expander("The SQL that was run"):
-            st.code(res["sql"], language="sql")
+        return
+    kpis([("Rows", f"{res['rows']:,}", _html.escape(res["name"]), ""), ("Columns", f"{res['columns']:,}", "", ""), ("CSV size", f"{res['size'] / 1e6:,.1f} MB", "", ""),
+          ("Read", res["started"][:16], f"in {res['seconds']:.0f} s", "")])
+    if res["truncated"]:
+        banner(f"<b>Stopped at the row limit, after {res['rows']:,} rows.</b> The data is incomplete - raise the row limit, or add a filter to the query.", "warn")
+    if not res["rows"]:
+        banner("The query ran and found no rows.", "info")
+        return
+    base = f"{slug(res['name'], 'sql_extract')}_{re.sub(r'[^0-9]', '', res['started'])[:12]}"
+    cells = res["rows"] * res["columns"]
+    d1, d2, d3 = st.columns(3)
+    if cells > SQL_XLSX_CELLS or res["rows"] > SQL_XLSX_ROWS:
+        d1.button("Excel: too big, use the CSV", disabled=True, key="sql_xl_big", **STRETCH)
+    elif cells <= 300_000 or ss.get("sql_xlsx") or d1.button("Make the Excel file", key="sql_xl_make", **STRETCH):
+        if not ss.get("sql_xlsx"):
+            with st.spinner("Making the Excel file..."):
+                ss.sql_xlsx = _sql_xlsx(res)
+        d1.download_button("Download Excel", ss.sql_xlsx, base + ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", key="sql_dlx", **STRETCH)
+    d2.download_button("Download CSV", res["csv"], base + ".csv", "text/csv", key="sql_dl", **STRETCH)
+    if d3.button("Saved in the app" if res.get("id") else "Save in the app", key="sql_keep", disabled=bool(res.get("id")), help="Kept with the library, for everyone who uses this app. Open it again below without asking SQL Server.", **STRETCH):
+        try:
+            res["id"] = sqlx.save_extract(ss.lib.dir, res["name"], res)
+            flash(f"Saved '{res['name']}' in the app.")
+        except sqlx.SqlError as e:
+            flash(f"{e} {e.hint}", "warn")
+        st.rerun()
+    have = {str(n).strip() for n in res["names"]}
+    miss_x = [c for c in xui.ex.REQUIRED if c not in have] if xui is not None else ["the Exposure module"]
+    miss_e = [c for c in edw_mod.REQUIRED_EDW_COLUMNS if c not in have] if edw_mod is not None else ["the EDW module"]
+    u1, u2, u3 = st.columns(3)
+    if u1.button("Open in Exposure", key="sql_to_x", disabled=bool(miss_x), help="Needs one row per building. Missing: " + ", ".join(miss_x) if miss_x else "The map, hazards and accumulation of these rows", **STRETCH):
+        _sql_to_exposure(res)
+    if u2.button("Open in AmTrust EDW", key="sql_to_e", disabled=bool(miss_e), help="Missing: " + ", ".join(miss_e) if miss_e else "Make the RMS LOC and ACC files from these rows", **STRETCH):
+        goto("EDW")
+        _edw_load_bytes(res["csv"], base + ".csv")
+        st.rerun()
+    if miss_x and miss_e:
+        u3.markdown('<p class="note">These need location-level data. Hover over a button to see the missing columns.</p>', unsafe_allow_html=True)
+    st.caption(f"First {len(pv):,} rows" if len(pv) < res["rows"] else f"All {len(pv):,} rows")
+    show_df(pv)
+    with st.expander("The SQL that was run"):
+        st.code(res["sql"], language="sql")
+
+
+def _sql_open(xid: str):
+    ss = st.session_state
+    try:
+        ss.sql_result, ss.sql_err, ss.sql_xlsx = sqlx.read_extract(ss.lib.dir, xid), None, None
+    except sqlx.SqlError as e:
+        flash(str(e), "warn")
+
+
+def _sql_drop(xid: str):
+    ss = st.session_state
+    try:
+        sqlx.delete_extract(ss.lib.dir, xid)
+        if (ss.get("sql_result") or {}).get("id") == xid:
+            ss.sql_result = {k: v for k, v in ss.sql_result.items() if k != "id"}
+        flash("Deleted.")
+    except (sqlx.SqlError, OSError) as e:
+        flash(f"Could not delete it: {e}", "warn")
+
+
+def _sql_kept():
+    import html as _html
+    ss = st.session_state
+    kept = sqlx.list_extracts(ss.lib.dir)
+    st.markdown("**Saved extracts**")
+    if not ss.lib.persistent:
+        banner(f"<b>Warning:</b> {ss.lib.note} Saved extracts and queries would be lost on a restart, so download what you need.", "warn")
+    if not kept:
+        st.markdown('<p class="note">Nothing saved yet. Press <b>Save in the app</b> under a result to keep it here.</p>', unsafe_allow_html=True)
+        return
+    for m in kept[:SQL_SHOW]:
+        c1, c2, c3 = st.columns([6, 1, 1], vertical_alignment="center")
+        c1.markdown(f'<b>{_html.escape(str(m.get("name", "")))}</b><br><span class="note">{str(m.get("started", ""))[:16]} · {m.get("rows", 0):,} rows · {m.get("columns", 0):,} columns'
+                    f'{" · incomplete" if m.get("truncated") else ""} · {m["disk"] / 1e6:,.1f} MB on disk</span>', unsafe_allow_html=True)
+        c2.button("Open", key=f"sql_o_{m['id']}", on_click=_sql_open, args=(m["id"],), **STRETCH)
+        with c3.popover("Delete", **STRETCH):
+            st.write("Delete this for everyone who uses the app?")
+            st.button("Yes, delete", key=f"sql_d_{m['id']}", on_click=_sql_drop, args=(m["id"],))
+    if len(kept) > SQL_SHOW:
+        st.caption(f"The newest {SQL_SHOW} of {len(kept)} are listed. Delete some to see older ones.")
+
+
+SQL_SHOW = 20
 
 
 # ---- main -------------------------------------------------------------------------------------------------------------
